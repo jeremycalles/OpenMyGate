@@ -20,7 +20,8 @@ final class ArrivalMonitor: NSObject, ObservableObject {
     private var serviceSession: CLServiceSession?
     private var wantsAlwaysUpgrade = false
 
-    private static let monitorName = "OpenMyGate.arrival"
+    // CLMonitor names must be alphanumeric only; a dot or dash throws at runtime.
+    private static let monitorName = "OpenMyGateArrival"
     private static let conditionID = "destination"
     private static let signatureKey = "OpenMyGate.monitoredSignature"
     /// Ignore re-entries this soon after a trigger (GPS jitter at the region edge).
