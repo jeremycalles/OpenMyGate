@@ -26,7 +26,7 @@ struct ActionEditorView: View {
                 } header: {
                     Text("When I arrive")
                 } footer: {
-                    Text("You'll get a notification when you arrive. One tap starts the call or opens Messages with your text ready to send. iOS never lets apps call or text by themselves.")
+                    Text("If OpenMyGate is open when you arrive, the call prompt appears right away. Otherwise you get a notification: tap it to call, or to open Messages with your text ready. iOS always asks you to confirm; apps can't call or text by themselves.")
                 }
 
                 Section("Contact") {

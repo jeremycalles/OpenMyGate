@@ -1,5 +1,6 @@
 import SwiftUI
 import MapKit
+import UIKit
 
 /// Full-screen map with floating Liquid Glass search bar, controls and alert panel.
 struct RootView: View {
@@ -60,13 +61,23 @@ struct RootView: View {
         }
         .onAppear {
             monitor.requestWhenInUseAuthorization()
+            updateLiveTracking()
             performPendingAction()
         }
         .onChange(of: router.pending) { performPendingAction() }
         .onChange(of: scenePhase) {
+            updateLiveTracking()
             guard scenePhase == .active else { return }
             Task { await notifications.refreshStatus() }
             performPendingAction()
+        }
+        .onChange(of: store.alert.isArmed) { updateLiveTracking() }
+        .onChange(of: store.alert.destination) { updateLiveTracking() }
+        .onChange(of: monitor.authorization) { updateLiveTracking() }
+        .onChange(of: isNearDestination) {
+            // Keep the screen on when close, so a phone on a dashboard mount stays in
+            // front and the live tracking keeps running until the action fires.
+            UIApplication.shared.isIdleTimerDisabled = isNearDestination
         }
         // Debounced so dragging the radius slider doesn't re-register the region on every step.
         .task(id: store.alert.monitoringSignature) {
@@ -138,6 +149,16 @@ struct RootView: View {
                 longitudinalMeters: span
             ))
         }
+    }
+
+    private func updateLiveTracking() {
+        monitor.updateLiveTracking(appActive: scenePhase == .active)
+    }
+
+    /// Armed, on screen, and within a few kilometers of the destination.
+    private var isNearDestination: Bool {
+        guard store.alert.isArmed, let distance = monitor.distanceToDestination else { return false }
+        return distance < 3000
     }
 
     /// Runs the action from a tapped arrival notification once the app is active.

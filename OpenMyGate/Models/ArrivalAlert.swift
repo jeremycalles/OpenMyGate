@@ -89,7 +89,7 @@ struct ArrivalAlert: Codable, Equatable {
     static let radiusStep: Double = 50
 
     var destination: Destination?
-    var radius: Double = 200
+    var radius: Double = 300
     var action: ArrivalAction = .call
     var recipient: Recipient?
     var message: String = "I've arrived 👋"

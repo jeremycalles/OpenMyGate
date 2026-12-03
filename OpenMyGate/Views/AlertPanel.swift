@@ -42,7 +42,7 @@ struct AlertPanel: View {
                     Text(alert.destination?.name ?? "Choose a destination")
                         .font(.headline)
                         .lineLimit(1)
-                    Text(alert.destination?.address ?? "Search above or tap anywhere on the map.")
+                    Text(destinationSubtitle)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -75,6 +75,12 @@ struct AlertPanel: View {
             }
             Slider(value: $store.alert.radius, in: ArrivalAlert.radiusRange, step: ArrivalAlert.radiusStep)
                 .accessibilityLabel("Trigger distance")
+            if alert.radius < 300 {
+                Text("Driving? Use 300 m or more: with the app closed, arrival detection can lag behind you.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -140,6 +146,16 @@ struct AlertPanel: View {
     }
 
     // MARK: Text
+
+    private var destinationSubtitle: String {
+        guard let destination = alert.destination else { return "Search above or tap anywhere on the map." }
+        if alert.isArmed, let distance = monitor.distanceToDestination {
+            let formatted = Measurement(value: distance, unit: UnitLength.meters)
+                .formatted(.measurement(width: .abbreviated, usage: .road))
+            return "\(formatted) away · watching live"
+        }
+        return destination.address
+    }
 
     private var actionTitle: String {
         guard let recipient = alert.recipient else { return "Choose what happens" }
