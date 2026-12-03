@@ -60,13 +60,13 @@ struct RootView: View {
         }
         .onAppear {
             monitor.requestWhenInUseAuthorization()
-            performPendingAction()
+            performPendingCall()
         }
-        .onChange(of: router.pending) { performPendingAction() }
+        .onChange(of: router.pendingCall) { performPendingCall() }
         .onChange(of: scenePhase) {
             guard scenePhase == .active else { return }
             Task { await notifications.refreshStatus() }
-            performPendingAction()
+            performPendingCall()
         }
         // Debounced so dragging the radius slider doesn't re-register the region on every step.
         .task(id: store.alert.monitoringSignature) {
@@ -140,14 +140,15 @@ struct RootView: View {
         }
     }
 
-    /// Runs the action from a tapped arrival notification once the app is active.
-    private func performPendingAction() {
-        guard scenePhase == .active, let action = router.pending else { return }
-        router.pending = nil
+    /// Starts the call from a tapped arrival notification once the app is active.
+    private func performPendingCall() {
+        guard scenePhase == .active, router.pendingCall else { return }
+        router.pendingCall = false
         Task {
-            // Give the window a moment to become key before presenting / opening URLs.
+            // Give the window a moment to become key before opening the tel: URL.
             try? await Task.sleep(for: .milliseconds(400))
-            router.perform(action, alert: store.alert)
+            router.call(store.alert)
+            notifications.clearArrival()
         }
     }
 }
@@ -166,7 +167,7 @@ private struct DestinationMarker: View {
                     .scaleEffect(pulse ? 1.9 : 1)
                     .opacity(pulse ? 0 : 0.9)
             }
-            Image(systemName: "door.garage.closed")
+            Image(systemName: "phone.fill")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 44, height: 44)

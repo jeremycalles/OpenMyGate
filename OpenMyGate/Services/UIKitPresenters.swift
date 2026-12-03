@@ -1,9 +1,8 @@
 import UIKit
-import MessageUI
 import ContactsUI
 
 /// Presents UIKit controllers from the top-most view controller. More reliable than
-/// wrapping `CNContactPickerViewController` / `MFMessageComposeViewController` in SwiftUI sheets.
+/// wrapping `CNContactPickerViewController` in a SwiftUI sheet.
 @MainActor
 enum UIKitPresenter {
     static var topViewController: UIViewController? {
@@ -14,37 +13,6 @@ enum UIKitPresenter {
             top = presented
         }
         return top
-    }
-}
-
-/// Opens Messages with the recipient and text filled in; the user taps Send.
-@MainActor
-final class MessageComposer: NSObject, MFMessageComposeViewControllerDelegate {
-    static let shared = MessageComposer()
-
-    func present(to recipient: Recipient, body: String) {
-        guard MFMessageComposeViewController.canSendText() else {
-            // Simulator / no SMS: fall back to the Messages URL scheme.
-            let encoded = body.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-            if let url = URL(string: "sms:\(recipient.dialableNumber)&body=\(encoded)") {
-                UIApplication.shared.open(url)
-            }
-            return
-        }
-        let composer = MFMessageComposeViewController()
-        composer.recipients = [recipient.dialableNumber]
-        composer.body = body
-        composer.messageComposeDelegate = self
-        UIKitPresenter.topViewController?.present(composer, animated: true)
-    }
-
-    nonisolated func messageComposeViewController(
-        _ controller: MFMessageComposeViewController,
-        didFinishWith result: MessageComposeResult
-    ) {
-        MainActor.assumeIsolated {
-            controller.dismiss(animated: true)
-        }
     }
 }
 

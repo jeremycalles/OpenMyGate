@@ -2,28 +2,6 @@ import Foundation
 import CoreLocation
 import MapKit
 
-/// What happens when the user arrives near the destination.
-enum ArrivalAction: String, Codable, CaseIterable, Identifiable {
-    case call
-    case message
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .call: "Call"
-        case .message: "Message"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .call: "phone.fill"
-        case .message: "message.fill"
-        }
-    }
-}
-
 /// Where the region is centered.
 struct Destination: Codable, Equatable {
     var name: String
@@ -52,19 +30,31 @@ extension Destination {
     }
 }
 
-/// Who gets called or messaged.
+/// The number to call (e.g. a GSM gate opener) and an optional label.
 struct Recipient: Codable, Equatable {
     var name: String
     var phoneNumber: String
 
     var displayName: String { name.isEmpty ? phoneNumber : name }
 
-    /// Digits and a leading "+" only, as required by `tel:` / `sms:` URLs.
+    /// Digits and a leading "+" only, as required by `tel:` URLs.
     var dialableNumber: String {
-        phoneNumber.filter { "+0123456789".contains($0) }
+        var result = ""
+        for character in phoneNumber {
+            if character.isNumber, character.isASCII {
+                result.append(character)
+            } else if character == "+", result.isEmpty {
+                result.append(character)
+            }
+        }
+        return result
     }
 
-    var telURL: URL? { URL(string: "tel://\(dialableNumber)") }
+    var isDialable: Bool { dialableNumber.filter(\.isNumber).count >= 3 }
+
+    var telURL: URL? {
+        isDialable ? URL(string: "tel://\(dialableNumber)") : nil
+    }
 }
 
 /// Last known position relative to the region, persisted so the app can tell
@@ -83,36 +73,54 @@ enum RegionState: String, Codable {
     }
 }
 
-/// The single arrival alert the app manages.
+/// The single "call when I approach" alert the app manages.
 struct ArrivalAlert: Codable, Equatable {
     static let radiusRange: ClosedRange<Double> = 100...2000
     static let radiusStep: Double = 50
 
     var destination: Destination?
     var radius: Double = 200
-    var action: ArrivalAction = .call
     var recipient: Recipient?
-    var message: String = "I've arrived 👋"
     var onlyWhenDriving: Bool = false
     var disarmAfterTrigger: Bool = false
+    /// When the app is on screen at arrival, start the call right away
+    /// (iOS shows its own call confirmation) instead of a notification.
+    var callImmediatelyWhenOpen: Bool = true
     var isArmed: Bool = false
 
     var regionState: RegionState = .unknown
     var lastTriggered: Date?
 
-    var trimmedMessage: String {
-        message.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
+    init() {}
 
     /// Everything needed to arm the alert is filled in.
     var isComplete: Bool {
-        guard destination != nil, let recipient, !recipient.dialableNumber.isEmpty else { return false }
-        return action == .call || !trimmedMessage.isEmpty
+        destination != nil && recipient?.isDialable == true
     }
 
     /// Changes whenever the monitored region must be re-registered; nil when disarmed.
     var monitoringSignature: String? {
         guard isArmed, let destination else { return nil }
         return String(format: "%.6f,%.6f,%.0f", destination.latitude, destination.longitude, radius)
+    }
+
+    // Tolerant decoding: settings saved by an older version (or missing new keys)
+    // keep their values instead of being reset.
+    enum CodingKeys: String, CodingKey {
+        case destination, radius, recipient, onlyWhenDriving, disarmAfterTrigger
+        case callImmediatelyWhenOpen, isArmed, regionState, lastTriggered
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        destination = try c.decodeIfPresent(Destination.self, forKey: .destination)
+        radius = try c.decodeIfPresent(Double.self, forKey: .radius) ?? radius
+        recipient = try c.decodeIfPresent(Recipient.self, forKey: .recipient)
+        onlyWhenDriving = try c.decodeIfPresent(Bool.self, forKey: .onlyWhenDriving) ?? onlyWhenDriving
+        disarmAfterTrigger = try c.decodeIfPresent(Bool.self, forKey: .disarmAfterTrigger) ?? disarmAfterTrigger
+        callImmediatelyWhenOpen = try c.decodeIfPresent(Bool.self, forKey: .callImmediatelyWhenOpen) ?? callImmediatelyWhenOpen
+        isArmed = try c.decodeIfPresent(Bool.self, forKey: .isArmed) ?? isArmed
+        regionState = try c.decodeIfPresent(RegionState.self, forKey: .regionState) ?? regionState
+        lastTriggered = try c.decodeIfPresent(Date.self, forKey: .lastTriggered)
     }
 }

@@ -1,27 +1,27 @@
 # OpenMyGate
 
-Simple iPhone app to call my gate (or message someone) when I'm nearby.
+Simple iPhone app to call my gate when I'm nearby.
 
-Pick a destination by searching an address or tapping the map, choose a trigger distance,
-and choose what happens when you get there:
+Pick a destination by searching an address or tapping the map, set how close you need to be
+(100 m – 2 km), enter the number to call (e.g. a GSM gate opener), and tap **Call me when I arrive**.
 
-- **Call** a number (e.g. a GSM gate opener), or
-- **Send a predefined message** to a contact.
-
-Optionally, the alert fires **only when you arrive by car**.
+- **Arriving with the app on screen** (phone in a car mount): the call starts right away and iOS
+  asks you to confirm it.
+- **Arriving with the app closed or the phone locked**: a notification appears. One tap starts the call.
+- **Hands-free**: say *"Hey Siri, open the gate with OpenMyGate"*, or put **Call the Gate** on the
+  Action button or in Shortcuts.
+- **Call now** button on the main screen, for when you are already there.
+- Optional: only when you **arrive by car**, and **stop watching after one call**.
 
 Built with SwiftUI and the iOS 26 **Liquid Glass** design (`glassEffect`, `GlassEffectContainer`,
 `.glass` / `.glassProminent` button styles). iPhone only, **portrait only**.
 
-## How the arrival action works
+## Why a tap is still needed
 
-iOS does not let third-party apps place a call or send an SMS without a tap from the user.
-So when you arrive, OpenMyGate shows a **notification**:
-
-- **Call**: tapping it opens the call right away.
-- **Message**: tapping it opens Messages with the recipient and text already filled in. You tap Send.
-
-The notification also appears on CarPlay, and Siri can announce it.
+iOS does not let third-party apps place a call by themselves. An app can only *ask* to call, by
+opening a `tel:` link. iOS then shows a confirmation, or starts the call straight away when you tapped
+a notification or used Siri. This protects users from apps secretly calling premium-rate numbers,
+and it's also why the App Store would reject a fully automatic dialer.
 
 ## Requirements
 
@@ -35,7 +35,7 @@ The notification also appears on CarPlay, and Siri can announce it.
 2. Select the **OpenMyGate** target › *Signing & Capabilities* and pick your **Team**.
    Change the bundle ID (`com.jeremycalles.openmygate`) if needed.
 3. Run it on your iPhone.
-4. In the app: pick a destination, tap the action row to choose a contact or number, then **Arm alert**.
+4. In the app: pick a destination, tap the phone row to enter the number, then **Call me when I arrive**.
    Allow location **Always**, notifications, and (for car-only mode) Motion & Fitness.
 
 The project uses Xcode's synchronized folders: any file you add under `OpenMyGate/` is
@@ -47,8 +47,9 @@ part of the app target automatically.
 | --- | --- | --- |
 | Region monitoring | `Services/ArrivalMonitor.swift` | `CLMonitor` + `CircularGeographicCondition`. iOS keeps monitoring while the app is closed and relaunches it in the background on entry. Fires only on an outside → inside transition, with a 2-minute cooldown. |
 | Car detection | `Services/DrivingDetector.swift` | On arrival, reads CoreMotion activity history and checks for an `automotive` activity in the last 10 minutes. |
-| Notification + tap | `Services/NotificationService.swift`, `Services/ActionRouter.swift` | Posts a time-sensitive notification. A tap brings the app forward and runs the action. |
-| Call / message UI | `Services/UIKitPresenters.swift` | `tel://` URL, `MFMessageComposeViewController`, `CNContactPickerViewController` (no Contacts permission needed). |
+| Calling | `Services/ActionRouter.swift`, `Services/NotificationService.swift` | Opens the `tel://` URL directly when the app is on screen. Otherwise posts a time-sensitive notification whose tap starts the call. |
+| Siri / Shortcuts | `Services/CallGateIntent.swift` | App Intent + App Shortcut that opens the `tel://` URL. |
+| Contact picker | `Services/UIKitPresenters.swift` | `CNContactPickerViewController` (no Contacts permission needed). |
 | Address search | `Services/AddressSearch.swift` | `MKLocalSearchCompleter` for search, `MKReverseGeocodingRequest` for map taps. |
 | Storage | `Models/AlertStore.swift` | The single alert is saved as JSON in `UserDefaults`. |
 | UI | `Views/` | Full-screen map with a glass search bar, map controls and a glass alert panel. The editor sheet uses the system glass sheet. |

@@ -1,9 +1,10 @@
 import Foundation
 import CoreLocation
 import Combine
+import UIKit
 
-/// Watches the destination region with `CLMonitor` and fires the arrival
-/// notification on an outside → inside transition.
+/// Watches the destination region with `CLMonitor` and triggers the call
+/// (directly, or through a notification) on an outside → inside transition.
 ///
 /// `CLMonitor` keeps monitoring while the app is suspended or terminated; iOS
 /// relaunches the app in the background on a region event, and `start()` (called
@@ -122,7 +123,12 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         }
 
         store.alert.lastTriggered = .now
-        await NotificationService.shared.postArrival(for: store.alert)
+        if store.alert.callImmediatelyWhenOpen, UIApplication.shared.applicationState == .active {
+            // App on screen (e.g. phone in a car mount): start the call now.
+            ActionRouter.shared.call(store.alert)
+        } else {
+            await NotificationService.shared.postArrival(for: store.alert)
+        }
 
         if store.alert.disarmAfterTrigger {
             store.alert.isArmed = false
