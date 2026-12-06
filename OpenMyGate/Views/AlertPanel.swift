@@ -201,6 +201,10 @@ struct AlertPanel: View {
         default:
             break
         }
+        if monitor.accuracyAuthorization == .reducedAccuracy {
+            return Warning(message: "Turn on “Precise Location” so your arrival can be detected.",
+                           buttonTitle: "Settings", fix: openSettings)
+        }
         if notifications.status == .denied {
             return Warning(message: "Notifications are off, so you won't see the arrival prompt.",
                            buttonTitle: "Settings", fix: openSettings)
