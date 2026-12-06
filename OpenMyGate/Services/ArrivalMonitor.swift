@@ -2,7 +2,7 @@ import Foundation
 import CoreLocation
 import Combine
 import UIKit
-import os
+import UserNotifications
 
 /// Detects the arrival in two stages, so it works with the phone locked or the app closed.
 ///
@@ -24,7 +24,6 @@ final class ArrivalMonitor: NSObject, ObservableObject {
     @Published private(set) var distanceToDestination: CLLocationDistance?
 
     private let locationManager = CLLocationManager()
-    private let log = Logger(subsystem: "OpenMyGate", category: "arrival")
     private var monitor: CLMonitor?
     private var eventsTask: Task<Void, Never>?
     private var serviceSession: CLServiceSession?
@@ -36,6 +35,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
     private var liveSawOutside = false
     /// The region the live state above belongs to; a new destination or radius resets it.
     private var liveSignature: String?
+    private var lastLiveLog: Date?
 
     // CLMonitor names must be alphanumeric only; a dot or dash throws at runtime.
     private static let monitorName = "OpenMyGateArrival"
@@ -80,6 +80,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
 
     func start() {
         guard eventsTask == nil else { return }
+        logState("Launch (app state \(UIApplication.shared.applicationState.rawValue))")
         eventsTask = Task { [weak self] in
             let monitor = await CLMonitor(ArrivalMonitor.monitorName)
             guard let self else { return }
@@ -92,7 +93,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
                     await self.handle(event)
                 }
             } catch {
-                self.log.error("CLMonitor events ended: \(error.localizedDescription, privacy: .public)")
+                DiagnosticLog.write("CLMonitor events ended: \(error.localizedDescription)")
             }
         }
     }
@@ -131,10 +132,10 @@ final class ArrivalMonitor: NSObject, ObservableObject {
                       id: Self.approachID, assuming: approachState, to: monitor)
             if let mainState { AlertStore.shared.alert.regionState = RegionState(mainState) }
             UserDefaults.standard.set(signature, forKey: Self.signatureKey)
-            log.info("Registered region r=\(alert.radius, privacy: .public) approach=\(approachRadius, privacy: .public) assumed=\(String(describing: mainState), privacy: .public)")
+            DiagnosticLog.write("Registered region r=\(alert.radius) approach=\(approachRadius) assumed=\(String(describing: mainState))")
         } else {
             UserDefaults.standard.removeObject(forKey: Self.signatureKey)
-            log.info("Region removed (disarmed)")
+            DiagnosticLog.write("Region removed (disarmed)")
         }
         refreshTracking()
     }
@@ -167,7 +168,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         let state = RegionState(record.lastEvent.state)
         if state != .unknown {
             AlertStore.shared.alert.regionState = state
-            log.info("Seeded region state \(state.rawValue, privacy: .public) from monitor record")
+            DiagnosticLog.write("Seeded region state \(state.rawValue) from monitor record")
         }
     }
 
@@ -198,11 +199,12 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         let store = AlertStore.shared
         switch event.identifier {
         case Self.approachID:
-            log.info("Approach event: \(String(describing: event.state), privacy: .public)")
+            DiagnosticLog.write("Approach event: \(String(describing: event.state))")
             switch event.state {
             case .satisfied:
                 // Coming from far away: turn GPS on, unless we're already at the destination.
                 if approachStart == nil, store.alert.regionState != .inside { approachStart = .now }
+                else { DiagnosticLog.write("Approach entry ignored (approaching=\(approachStart != nil), region=\(store.alert.regionState.rawValue))") }
             case .unsatisfied:
                 approachStart = nil
                 // Outside the big circle means outside the small one, even if its exit event was missed.
@@ -215,7 +217,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         case Self.conditionID:
             let previous = store.alert.regionState
             let current = RegionState(event.state)
-            log.info("Region event: \(previous.rawValue, privacy: .public) → \(current.rawValue, privacy: .public)")
+            DiagnosticLog.write("Region event: \(previous.rawValue) → \(current.rawValue)")
             if current == .unknown { return }
             store.alert.regionState = current
             if current == .inside {
@@ -235,11 +237,11 @@ final class ArrivalMonitor: NSObject, ObservableObject {
     private func fire(speed: CLLocationSpeed?, source: String) async {
         let store = AlertStore.shared
         guard store.alert.isArmed, store.alert.isComplete else {
-            log.info("Fire (\(source, privacy: .public)) skipped: not armed or incomplete")
+            DiagnosticLog.write("Fire (\(source)) skipped: not armed or incomplete")
             return
         }
         if let last = store.alert.lastTriggered, Date.now.timeIntervalSince(last) < Self.cooldown {
-            log.info("Fire (\(source, privacy: .public)) skipped: cooldown")
+            DiagnosticLog.write("Fire (\(source)) skipped: cooldown")
             return
         }
 
@@ -256,7 +258,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
             if !fastEnough, motionUsable {
                 let wasDriving = await DrivingDetector.wasRecentlyDriving()
                 guard wasDriving else {
-                    log.info("Fire (\(source, privacy: .public)) skipped: not driving")
+                    DiagnosticLog.write("Fire (\(source)) skipped: not driving")
                     return
                 }
             }
@@ -270,10 +272,10 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         let alert = store.alert
         if alert.callImmediatelyWhenOpen, application.applicationState == .active {
             // App on screen (e.g. phone in a car mount): start the call now.
-            log.info("Fire (\(source, privacy: .public)): app active, calling")
+            DiagnosticLog.write("Fire (\(source)): app active, calling")
             ActionRouter.shared.call(alert)
         } else {
-            log.info("Fire (\(source, privacy: .public)): posting notification")
+            DiagnosticLog.write("Fire (\(source)): posting notification")
             await NotificationService.shared.postArrival(for: alert)
         }
 
@@ -288,6 +290,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
 
     /// Called by the UI when the scene phase or the alert changes.
     func updateLiveTracking(appActive: Bool) {
+        if appActive != self.appActive { logState(appActive ? "App active" : "App left screen") }
         self.appActive = appActive
         refreshTracking()
     }
@@ -299,7 +302,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         let canLocate = [.authorizedAlways, .authorizedWhenInUse].contains(authorization)
 
         if let start = approachStart, Date.now.timeIntervalSince(start) > Self.approachTimeout {
-            log.info("Approach timed out; background GPS off")
+            DiagnosticLog.write("Approach timed out; background GPS off")
             approachStart = nil
         }
         // Already running when the app leaves the screen, near the destination: keep going in
@@ -324,7 +327,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
             backgroundSession = CLBackgroundActivitySession()
         }
         locationManager.startUpdatingLocation()
-        log.info("Live tracking on (active=\(self.appActive, privacy: .public))")
+        DiagnosticLog.write("Live tracking on (active=\(self.appActive))")
     }
 
     private func stopLiveTracking() {
@@ -337,7 +340,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         locationManager.allowsBackgroundLocationUpdates = false
         backgroundSession?.invalidate()
         backgroundSession = nil
-        log.info("Live tracking off")
+        DiagnosticLog.write("Live tracking off")
     }
 
     private func handleLive(_ location: CLLocation) async {
@@ -348,6 +351,10 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         let distance = location.distance(from: CLLocation(
             latitude: destination.latitude, longitude: destination.longitude))
         distanceToDestination = distance
+        if !appActive, (lastLiveLog.map { Date.now.timeIntervalSince($0) > 20 } ?? true) {
+            lastLiveLog = .now
+            DiagnosticLog.write("Fix d=\(Int(distance))m acc=\(Int(accuracy))m v=\(Int(location.speed * 3.6))km/h sawOutside=\(liveSawOutside) region=\(alert.regionState.rawValue)")
+        }
 
         // Drove away again in the background: stop draining the battery.
         if !appActive, distance > Self.approachRadius(for: radius) + 1000 {
@@ -385,6 +392,32 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         }
     }
 
+    /// One line with everything that decides whether a background arrival can fire.
+    private func logState(_ reason: String) {
+        let alert = AlertStore.shared.alert
+        let status = locationManager.authorizationStatus
+        let precise = locationManager.accuracyAuthorization == .fullAccuracy
+        Task {
+            let notifications = await UNUserNotificationCenter.current().notificationSettings()
+            DiagnosticLog.write("\(reason): location=\(Self.describe(status)) precise=\(precise) "
+                + "notifications=\(notifications.authorizationStatus.rawValue) timeSensitive=\(notifications.timeSensitiveSetting.rawValue) "
+                + "armed=\(alert.isArmed) complete=\(alert.isComplete) region=\(alert.regionState.rawValue) "
+                + "approaching=\(approachStart != nil) tracking=\(isTrackingLive) driving-only=\(alert.onlyWhenDriving) "
+                + "motion=\(DrivingDetector.authorizationStatus.rawValue)")
+        }
+    }
+
+    private static func describe(_ status: CLAuthorizationStatus) -> String {
+        switch status {
+        case .authorizedAlways: "always"
+        case .authorizedWhenInUse: "whenInUse"
+        case .denied: "denied"
+        case .restricted: "restricted"
+        case .notDetermined: "notDetermined"
+        @unknown default: "unknown"
+        }
+    }
+
     private func updateServiceSession(armed: Bool) {
         if armed {
             if serviceSession == nil {
@@ -413,6 +446,9 @@ extension ArrivalMonitor: CLLocationManagerDelegate {
         let status = manager.authorizationStatus
         let accuracy = manager.accuracyAuthorization
         Task { @MainActor in
+            if status != self.authorization || accuracy != self.accuracyAuthorization {
+                DiagnosticLog.write("Authorization: \(Self.describe(status)), precise=\(accuracy == .fullAccuracy)")
+            }
             self.authorization = status
             self.accuracyAuthorization = accuracy
             if status == .authorizedWhenInUse, self.wantsAlwaysUpgrade {

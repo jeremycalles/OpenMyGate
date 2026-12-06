@@ -58,8 +58,9 @@ final class NotificationService: NSObject, ObservableObject {
         let request = UNNotificationRequest(identifier: Self.notificationID, content: content, trigger: nil)
         do {
             try await center.add(request)
+            DiagnosticLog.write("Notification posted")
         } catch {
-            print("Failed to post arrival notification: \(error)")
+            DiagnosticLog.write("Failed to post arrival notification: \(error.localizedDescription)")
         }
     }
 
