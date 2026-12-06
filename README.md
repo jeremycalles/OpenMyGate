@@ -50,7 +50,7 @@ part of the app target automatically.
 
 | Piece | File | Notes |
 | --- | --- | --- |
-| Region monitoring | `Services/ArrivalMonitor.swift` | `CLMonitor` + `CircularGeographicCondition`. iOS keeps monitoring while the app is closed and relaunches it in the background on entry. Fires only on an outside → inside transition, with a 10-minute cooldown. A second, larger approach circle (≥ 3 km) turns on GPS in the background when you enter it from outside, so the call fires at the radius even with the phone locked; the same live tracking runs whenever the app is open and armed. Both paths share one trigger. |
+| Region monitoring | `Services/ArrivalMonitor.swift` | `CLMonitor` + `CircularGeographicCondition`. iOS keeps monitoring while the app is closed and relaunches it in the background on entry. Fires only on an outside → inside transition, with a 10-minute cooldown. A second, larger approach circle (≥ 5 km) turns on GPS in the background when you enter it from outside (detected by the region monitor or, as a backup, by significant location changes), so the call fires at the radius even with the phone locked; the same live tracking runs whenever the app is open and armed. Both paths share one trigger. |
 | Car detection | `Services/DrivingDetector.swift` | On arrival, reads CoreMotion activity history and checks for an `automotive` activity in the last 10 minutes. |
 | Calling | `Services/ActionRouter.swift`, `Services/NotificationService.swift` | Opens the `tel://` URL directly when the app is on screen. Otherwise posts a time-sensitive notification whose tap starts the call. |
 | Siri / Shortcuts | `Services/CallGateIntent.swift` | App Intent + App Shortcut that opens the `tel://` URL. |

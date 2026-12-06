@@ -36,6 +36,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
     /// The region the live state above belongs to; a new destination or radius resets it.
     private var liveSignature: String?
     private var lastLiveLog: Date?
+    private var isWatchingSignificantChanges = false
 
     // CLMonitor names must be alphanumeric only; a dot or dash throws at runtime.
     private static let monitorName = "OpenMyGateArrival"
@@ -43,6 +44,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
     private static let approachID = "approach"
     private static let signatureKey = "OpenMyGate.monitoredSignature"
     private static let approachStartKey = "OpenMyGate.approachStart"
+    private static let lastCoarseDistanceKey = "OpenMyGate.lastCoarseDistance"
     /// Ignore re-entries this soon after a trigger: GPS jitter at the region edge, and the
     /// late region event that may follow a trigger from live tracking.
     private static let cooldown: TimeInterval = 10 * 60
@@ -51,7 +53,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
 
     /// The outer circle that turns background GPS on.
     static func approachRadius(for radius: CLLocationDistance) -> CLLocationDistance {
-        max(3000, radius * 4)
+        max(5000, radius * 10)
     }
 
     private override init() {
@@ -80,7 +82,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
 
     func start() {
         guard eventsTask == nil else { return }
-        logState("Launch (app state \(UIApplication.shared.applicationState.rawValue))")
+        logState("Launch (app state \(UIApplication.shared.applicationState.rawValue), regionMonitoring=\(CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self)))")
         eventsTask = Task { [weak self] in
             let monitor = await CLMonitor(ArrivalMonitor.monitorName)
             guard let self else { return }
@@ -199,7 +201,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         let store = AlertStore.shared
         switch event.identifier {
         case Self.approachID:
-            DiagnosticLog.write("Approach event: \(String(describing: event.state))")
+            DiagnosticLog.write("Approach event: \(Self.describe(event))")
             switch event.state {
             case .satisfied:
                 // Coming from far away: turn GPS on, unless we're already at the destination.
@@ -217,7 +219,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         case Self.conditionID:
             let previous = store.alert.regionState
             let current = RegionState(event.state)
-            DiagnosticLog.write("Region event: \(previous.rawValue) → \(current.rawValue)")
+            DiagnosticLog.write("Region event: \(previous.rawValue) → \(Self.describe(event))")
             if current == .unknown { return }
             store.alert.regionState = current
             if current == .inside {
@@ -242,6 +244,10 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         }
         if let last = store.alert.lastTriggered, Date.now.timeIntervalSince(last) < Self.cooldown {
             DiagnosticLog.write("Fire (\(source)) skipped: cooldown")
+            // We're at the destination: stop background GPS until the next approach.
+            store.alert.regionState = .inside
+            approachStart = nil
+            refreshTracking()
             return
         }
 
@@ -300,6 +306,7 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         let alert = AlertStore.shared.alert
         let armed = alert.isArmed && alert.destination != nil
         let canLocate = [.authorizedAlways, .authorizedWhenInUse].contains(authorization)
+        updateSignificantChanges(on: armed && authorization == .authorizedAlways)
 
         if let start = approachStart, Date.now.timeIntervalSince(start) > Self.approachTimeout {
             DiagnosticLog.write("Approach timed out; background GPS off")
@@ -341,6 +348,49 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         backgroundSession?.invalidate()
         backgroundSession = nil
         DiagnosticLog.write("Live tracking off")
+    }
+
+    // MARK: Significant location changes (backup for the approach region)
+
+    /// Cell/Wi-Fi based updates every ~500 m, delivered in the background and relaunching the
+    /// app if needed. Independent of `CLMonitor`, so the approach is noticed even if region
+    /// events don't arrive.
+    private func updateSignificantChanges(on: Bool) {
+        guard on != isWatchingSignificantChanges,
+              CLLocationManager.significantLocationChangeMonitoringAvailable() else { return }
+        isWatchingSignificantChanges = on
+        if on {
+            locationManager.startMonitoringSignificantLocationChanges()
+        } else {
+            locationManager.stopMonitoringSignificantLocationChanges()
+            UserDefaults.standard.removeObject(forKey: Self.lastCoarseDistanceKey)
+        }
+        DiagnosticLog.write("Significant location changes \(on ? "on" : "off")")
+    }
+
+    private func handleSignificantChange(_ location: CLLocation) {
+        let alert = AlertStore.shared.alert
+        guard alert.isArmed, let destination = alert.destination else { return }
+        let distance = location.distance(from: CLLocation(
+            latitude: destination.latitude, longitude: destination.longitude))
+        let approachRadius = Self.approachRadius(for: alert.radius)
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: Self.lastCoarseDistanceKey) as? Double
+        defaults.set(distance, forKey: Self.lastCoarseDistanceKey)
+        DiagnosticLog.write("Coarse fix d=\(Int(distance))m acc=\(Int(location.horizontalAccuracy))m previous=\(previous.map { "\(Int($0))m" } ?? "none")")
+
+        if distance > approachRadius {
+            // Far away: a later arrival is a real one, even if the region exit was missed.
+            approachStart = nil
+            if alert.regionState == .inside { AlertStore.shared.alert.regionState = .outside }
+            return
+        }
+        // Inside the approach circle, coming from outside it: turn GPS on.
+        if let previous, previous > approachRadius, approachStart == nil, alert.regionState != .inside {
+            DiagnosticLog.write("Approach detected from coarse fixes")
+            approachStart = .now
+            refreshTracking()
+        }
     }
 
     private func handleLive(_ location: CLLocation) async {
@@ -407,6 +457,29 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         }
     }
 
+    private static func describe(_ event: CLMonitor.Event) -> String {
+        let state: String = switch event.state {
+        case .satisfied: "satisfied"
+        case .unsatisfied: "unsatisfied"
+        case .unmonitored: "UNMONITORED"
+        default: "unknown"
+        }
+        let flags: [(Bool, String)] = [
+            (event.authorizationDenied, "authorizationDenied"),
+            (event.authorizationDeniedGlobally, "authorizationDeniedGlobally"),
+            (event.authorizationRestricted, "authorizationRestricted"),
+            (event.authorizationRequestInProgress, "authorizationRequestInProgress"),
+            (event.insufficientlyInUse, "insufficientlyInUse"),
+            (event.accuracyLimited, "accuracyLimited"),
+            (event.conditionUnsupported, "conditionUnsupported"),
+            (event.conditionLimitExceeded, "conditionLimitExceeded"),
+            (event.persistenceUnavailable, "persistenceUnavailable"),
+            (event.serviceSessionRequired, "serviceSessionRequired"),
+        ]
+        let reasons = flags.filter(\.0).map(\.1)
+        return reasons.isEmpty ? state : "\(state) [\(reasons.joined(separator: ", "))]"
+    }
+
     private static func describe(_ status: CLAuthorizationStatus) -> String {
         switch status {
         case .authorizedAlways: "always"
@@ -434,7 +507,11 @@ extension ArrivalMonitor: CLLocationManagerDelegate {
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let location = locations.last else { return }
         Task { @MainActor in
-            await self.handleLive(location)
+            if self.isTrackingLive {
+                await self.handleLive(location)
+            } else {
+                self.handleSignificantChange(location)
+            }
         }
     }
 
