@@ -2,14 +2,17 @@ import SwiftUI
 import CoreLocation
 import UIKit
 
-/// Bottom glass card: destination, trigger distance, action summary, arm button.
+/// Bottom glass card: destination, trigger distance, number to call, call / arm buttons.
 struct AlertPanel: View {
     @EnvironmentObject private var store: AlertStore
     @EnvironmentObject private var monitor: ArrivalMonitor
     @EnvironmentObject private var notifications: NotificationService
+    @EnvironmentObject private var router: ActionRouter
 
     var onEdit: () -> Void
     var onShowDestination: () -> Void
+
+    @Namespace private var glassNamespace
 
     private var alert: ArrivalAlert { store.alert }
 
@@ -19,11 +22,11 @@ struct AlertPanel: View {
             if alert.destination != nil {
                 radiusRow
             }
-            actionRow
+            callRow
             if let warning {
                 warningRow(warning)
             }
-            armButton
+            buttons
         }
         .padding(20)
         .glassEffect(.regular, in: .rect(cornerRadius: 34, style: .continuous))
@@ -64,7 +67,7 @@ struct AlertPanel: View {
     private var radiusRow: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Trigger within")
+                Text("Call when within")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -84,15 +87,15 @@ struct AlertPanel: View {
         }
     }
 
-    private var actionRow: some View {
+    private var callRow: some View {
         Button(action: onEdit) {
             HStack(spacing: 14) {
-                RowIcon(systemImage: alert.action.systemImage, tint: alert.recipient == nil ? .secondary : .green)
+                RowIcon(systemImage: "phone.fill", tint: alert.recipient?.isDialable == true ? .green : .secondary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(actionTitle)
+                    Text(callTitle)
                         .font(.headline)
                         .lineLimit(1)
-                    Text(actionSubtitle)
+                    Text(callSubtitle)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -114,21 +117,43 @@ struct AlertPanel: View {
         .buttonStyle(.plain)
     }
 
-    private var armButton: some View {
-        Button {
-            Task { await toggleArmed() }
-        } label: {
-            Label(alert.isArmed ? "Disarm" : "Arm alert",
-                  systemImage: alert.isArmed ? "bell.slash.fill" : "bell.badge.fill")
-                .font(.headline)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 4)
-                .contentTransition(.symbolEffect(.replace))
+    private var buttons: some View {
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    router.call(alert)
+                } label: {
+                    Image(systemName: "phone.fill")
+                        .font(.headline)
+                        .frame(width: 30)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.glassProminent)
+                .tint(.green)
+                .controlSize(.large)
+                .disabled(alert.recipient?.isDialable != true)
+                .accessibilityLabel("Call now")
+                .glassEffectID("call", in: glassNamespace)
+
+                Button {
+                    Task { await toggleArmed() }
+                } label: {
+                    Label(alert.isArmed ? "Stop watching" : "Call me when I arrive",
+                          systemImage: alert.isArmed ? "bell.slash.fill" : "bell.badge.fill")
+                        .font(.headline)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                .tint(alert.isArmed ? .red : .accentColor)
+                .disabled(!alert.isArmed && !alert.isComplete)
+                .glassEffectID("arm", in: glassNamespace)
+            }
         }
-        .buttonStyle(.glassProminent)
-        .controlSize(.large)
-        .tint(alert.isArmed ? .red : .accentColor)
-        .disabled(!alert.isArmed && !alert.isComplete)
     }
 
     private func warningRow(_ warning: Warning) -> some View {
@@ -157,20 +182,19 @@ struct AlertPanel: View {
         return destination.address
     }
 
-    private var actionTitle: String {
-        guard let recipient = alert.recipient else { return "Choose what happens" }
-        switch alert.action {
-        case .call: return "Call \(recipient.displayName)"
-        case .message: return "Text \(recipient.displayName)"
-        }
+    private var callTitle: String {
+        guard let recipient = alert.recipient, recipient.isDialable else { return "Set the number to call" }
+        return "Call \(recipient.displayName)"
     }
 
-    private var actionSubtitle: String {
-        guard let recipient = alert.recipient else { return "Call or message someone when you arrive" }
-        switch alert.action {
-        case .call: return recipient.phoneNumber
-        case .message: return "“\(alert.trimmedMessage)”"
+    private var callSubtitle: String {
+        guard let recipient = alert.recipient, recipient.isDialable else {
+            return "Your gate opener or a contact"
         }
+        if alert.isArmed {
+            return "Will call as you approach"
+        }
+        return recipient.name.isEmpty ? "Tap to add a label" : recipient.phoneNumber
     }
 
     // MARK: Permissions
@@ -190,13 +214,13 @@ struct AlertPanel: View {
         }
         switch monitor.authorization {
         case .notDetermined:
-            return Warning(message: "Location access is needed to detect your arrival.",
+            return Warning(message: "Location access is needed to detect when you approach.",
                            buttonTitle: "Allow") { monitor.requestAlwaysAuthorization() }
         case .authorizedWhenInUse where alert.isArmed:
-            return Warning(message: "Set location to “Always” so arrivals are detected when the app is closed.",
+            return Warning(message: "Set location to “Always” so the call is offered even when the app is closed.",
                            buttonTitle: "Settings", fix: openSettings)
         case .denied, .restricted:
-            return Warning(message: "Location access is off. Turn it on to use arrival alerts.",
+            return Warning(message: "Location access is off. Turn it on to be called on arrival.",
                            buttonTitle: "Settings", fix: openSettings)
         default:
             break
@@ -206,7 +230,7 @@ struct AlertPanel: View {
                            buttonTitle: "Settings", fix: openSettings)
         }
         if notifications.status == .denied {
-            return Warning(message: "Notifications are off, so you won't see the arrival prompt.",
+            return Warning(message: "Notifications are off, so the call prompt can't appear when the app is closed.",
                            buttonTitle: "Settings", fix: openSettings)
         }
         if alert.onlyWhenDriving,

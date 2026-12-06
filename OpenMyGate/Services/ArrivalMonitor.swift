@@ -268,11 +268,10 @@ final class ArrivalMonitor: NSObject, ObservableObject {
         store.alert.regionState = .inside
         approachStart = nil
         let alert = store.alert
-        if application.applicationState == .active {
-            // App on screen (e.g. phone on a dashboard mount): skip the notification and
-            // go straight to the call prompt / message composer.
-            log.info("Fire (\(source, privacy: .public)): app active, opening action")
-            ActionRouter.shared.pending = alert.action
+        if alert.callImmediatelyWhenOpen, application.applicationState == .active {
+            // App on screen (e.g. phone in a car mount): start the call now.
+            log.info("Fire (\(source, privacy: .public)): app active, calling")
+            ActionRouter.shared.call(alert)
         } else {
             log.info("Fire (\(source, privacy: .public)): posting notification")
             await NotificationService.shared.postArrival(for: alert)
